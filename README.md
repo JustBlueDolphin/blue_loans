@@ -28,8 +28,12 @@ needs testing on a live server before a stable release.
    ```
 
 3. Start the server. The tables (`blue_loans`, `blue_loans_events`, `blue_loans_lenders`) are created on first start.
-4. In game, run `/loansadmin` and add a lender: the job name of a business account in Renewed-Banking (for example
-   a `bank` or `state` job), the name players see, and its limits.
+4. In game, run `/loansadmin`. It opens a Lenders screen: pick **Add a lender** and choose a job from the list (for
+   example `bank` or `state`; jobs that already have a Renewed-Banking account are listed first, with their balance).
+   The name players see fills in from the job, and **Who runs the loan desk** lists the job's own grades. Switch on
+   the **kinds of loan it gives** (Personal, Car, House, Business: a car dealer can give Car loans only), set the
+   limits and save. A job with no bank account yet gets one when it is added.
+   The screen also shows each lender's balance, money lent out and open loans, and closes or removes lenders.
 5. Put money in that account. A lender with no money cannot pay out loans.
 
 ## How it works
@@ -37,7 +41,8 @@ needs testing on a live server before a stable release.
 **Players** use the **Loans** option on a bank teller (Renewed-Banking's teller peds):
 
 - See their credit score, history and loans.
-- Apply to a lender for an amount over a number of payments, with a reason.
+- Apply to a lender for an amount over a number of payments, with what it is for (only the kinds that lender gives)
+  and a reason.
 - Accept or decline an offer. Accepting pays the money into their bank.
 - Pay early or pay off. Payments are also taken from their bank automatically.
 
@@ -70,6 +75,9 @@ is missing (Renewed-Banking stopped, account removed) nothing comes due and nobo
 
 Bands: Poor (below 580), Fair, Good (670+), Very good (740+), Excellent (800+). All of this is in `config.lua`.
 
+**Kinds of loan** are listed in `config.lua` (`purposes`): add or rename them there. Each lender gives only the kinds
+switched on for it, and every loan records its kind, so other scripts can ask "does this person have a car loan?".
+
 **Checks:** one open application per lender, at most `maxOpenLoans` running loans per person, a lender's lowest
 credit score, nobody with a defaulted loan may borrow (`blockIfDefaulted`), offers and applications expire, the
 lender must hold the money when the offer is made and again when it is accepted, and a double click never applies
@@ -84,16 +92,19 @@ local loans = exports.blue_loans
 
 loans:GetCreditScore(identifier)          -- 645, 'Fair'
 loans:GetCreditReport(identifier)         -- { score, band, onTime, paidOff, missed, defaults, debt, open }
-loans:GetLoans(identifier, status?)       -- list, newest first; status: applied offered active defaulted paid declined cancelled expired
-loans:GetLoan(id)
-loans:HasActiveLoan(identifier, lender?)  -- active or defaulted, optionally with one lender
+loans:GetLoans(identifier, status?, purpose?) -- list, newest first; status: applied offered active defaulted paid declined cancelled expired
+loans:GetLoan(id)                         -- each loan has purpose ('car') and purposeLabel ('Car')
+loans:HasActiveLoan(identifier, lender?, purpose?) -- active or defaulted, optionally with one lender and/or of one kind
 loans:HasOverdueLoan(identifier)          -- true/false, amount overdue
 loans:HasDefaulted(identifier)
 loans:IsLoanPaid(id)                      -- paid off
-loans:HasPaidLoan(identifier, lender?)    -- has ever paid off a loan
+loans:HasPaidLoan(identifier, lender?, purpose?) -- has ever paid off a loan
 loans:GetDebt(identifier)                 -- total still owed
-loans:CanBorrow(identifier, lender, amount?) -- true, or false and the reason
-loans:GetDefaults(identifier)             -- { { id, lender, owed } }, for police or court screens
+loans:CanBorrow(identifier, lender, amount?, purpose?) -- true, or false and the reason
+loans:GetDefaults(identifier)             -- { { id, lender, purpose, owed } }, for police or court screens
+
+-- A dealership: only sell on finance to someone without a car loan running.
+if loans:HasActiveLoan(citizenid, nil, 'car') then return end
 loans:GetLenders()
 ```
 

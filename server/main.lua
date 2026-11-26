@@ -31,6 +31,7 @@ MySQL.transaction.await({
         `max_payments` INT NOT NULL DEFAULT 30,
         `min_score` INT NOT NULL DEFAULT 0,
         `min_grade` INT NOT NULL DEFAULT -1,
+        `purposes` VARCHAR(255) NOT NULL DEFAULT '',
         `enabled` TINYINT NOT NULL DEFAULT 1)]] },
     { query = [[CREATE TABLE IF NOT EXISTS `blue_loans` (
         `id` INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
@@ -41,6 +42,7 @@ MySQL.transaction.await({
         `requested` INT NOT NULL,
         `requested_payments` INT NOT NULL,
         `reason` VARCHAR(255) NOT NULL DEFAULT '',
+        `purpose` VARCHAR(32) NOT NULL DEFAULT 'personal',
         `principal` INT NOT NULL DEFAULT 0,
         `rate` INT NOT NULL DEFAULT 0,
         `total` INT NOT NULL DEFAULT 0,
@@ -71,6 +73,40 @@ MySQL.transaction.await({
         INDEX `identifier` (`identifier`),
         INDEX `loan` (`loan`))]] },
 })
+
+-- Columns added after 0.1.0, for tables made by it.
+local function addColumn(tableName, column, definition)
+    local found = MySQL.scalar.await([[SELECT 1 FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?]], { tableName, column })
+    if not found then MySQL.query.await(('ALTER TABLE `%s` ADD COLUMN `%s` %s'):format(tableName, column, definition)) end
+end
+addColumn('blue_loans_lenders', 'purposes', "VARCHAR(255) NOT NULL DEFAULT ''")
+addColumn('blue_loans', 'purpose', "VARCHAR(32) NOT NULL DEFAULT 'personal'")
+
+local PURPOSE = {} ---@type table<string, string> id -> label
+for _, purpose in ipairs(Config.purposes) do PURPOSE[purpose.id] = purpose.label end
+
+---The purposes a lender gives, as ids in config order. Empty in the database (lenders from 0.1.0) means all.
+local function offers(lender)
+    local list = {}
+    for _, purpose in ipairs(Config.purposes) do
+        if lender.purposes == '' or (',' .. lender.purposes .. ','):find(',' .. purpose.id .. ',', 1, true) then list[#list + 1] = purpose.id end
+    end
+    return list
+end
+
+local function gives(lender, purpose)
+    for _, id in ipairs(offers(lender)) do
+        if id == purpose then return true end
+    end
+    return false
+end
+
+local function purposeList(lender)
+    local list = {}
+    for i, id in ipairs(offers(lender)) do list[i] = { id = id, label = PURPOSE[id] } end
+    return list
+end
 
 for _, row in ipairs(MySQL.query.await('SELECT * FROM blue_loans_lenders') or {}) do
     row.enabled = row.enabled == 1 or row.enabled == true
@@ -162,14 +198,17 @@ local function hasDefaulted(identifier)
     return false
 end
 
----Can this person apply to this lender for this amount? Checked again when they accept an offer.
+---Can this person apply to this lender for this amount and purpose? Checked again when they accept an offer.
 ---@return boolean, string? reason
-local function canBorrow(identifier, account, amount, credit)
+local function canBorrow(identifier, account, amount, purpose)
     local lender = lenders[account]
     if not lender or not lender.enabled then return false, 'That lender is not taking applications' end
+    if purpose and not gives(lender, purpose) then
+        return false, ('%s does not give %s loans'):format(lender.label, (PURPOSE[purpose] or purpose):lower())
+    end
     if amount and (amount < 1 or amount > lender.max_amount) then return false, ('%s lends up to %s'):format(lender.label, money(lender.max_amount)) end
     if Config.blockIfDefaulted and hasDefaulted(identifier) then return false, 'You have a defaulted loan to pay off first' end
-    credit = credit or report(identifier)
+    local credit = report(identifier)
     if credit.open >= Config.maxOpenLoans then return false, ('You can have %d loans at a time'):format(Config.maxOpenLoans) end
     if credit.score < lender.min_score then return false, ('%s needs a credit score of %d'):format(lender.label, lender.min_score) end
     return true
@@ -207,6 +246,7 @@ local function view(loan)
     return {
         id = loan.id, lender = loan.lender, lenderLabel = lender and lender.label or loan.lender, borrower = loan.borrower,
         status = loan.status, requested = loan.requested, requestedPayments = loan.requested_payments, reason = loan.reason,
+        purpose = loan.purpose, purposeLabel = PURPOSE[loan.purpose] or loan.purpose,
         principal = loan.principal, rate = loan.rate, total = loan.total, paid = loan.paid, remaining = Rules.remaining(loan),
         payments = loan.payments, installment = loan.installment, interval = math.floor(loan.interval / 3600),
         nextDue = loan.next_due, overdue = loan.overdue, missed = loan.missed, banker = loan.banker_name,
@@ -219,7 +259,7 @@ local function lenderList()
     for account, lender in pairs(lenders) do
         if lender.enabled then
             list[#list + 1] = { account = account, label = lender.label, maxAmount = lender.max_amount,
-                maxPayments = lender.max_payments, maxRate = lender.max_rate, minScore = lender.min_score }
+                maxPayments = lender.max_payments, maxRate = lender.max_rate, minScore = lender.min_score, purposes = purposeList(lender) }
         end
     end
     table.sort(list, function(a, b) return a.label < b.label end)
@@ -283,7 +323,9 @@ lib.callback.register('blue_loans:apply', function(src, data)
             return { ok = false, error = 'Wait a minute before applying again' }
         end
         if not lender or not amount or not payments then return { ok = false, error = 'Check the amount and number of payments' } end
-        local ok, why = canBorrow(identifier, data.lender, amount)
+        local purpose = type(data.purpose) == 'string' and PURPOSE[data.purpose] and data.purpose
+        if not purpose then return { ok = false, error = 'Pick what the loan is for' } end
+        local ok, why = canBorrow(identifier, data.lender, amount, purpose)
         if not ok then return { ok = false, error = why } end
         for _, loan in pairs(loans) do
             if loan.identifier == identifier and loan.lender == data.lender and (loan.status == 'applied' or loan.status == 'offered') then
@@ -292,12 +334,12 @@ lib.callback.register('blue_loans:apply', function(src, data)
         end
         local t = now()
         local loan = { identifier = identifier, borrower = Bridge.name(src), lender = data.lender, status = 'applied',
-            requested = amount, requested_payments = payments, reason = reason, principal = 0, rate = 0, total = 0, paid = 0,
+            requested = amount, requested_payments = payments, reason = reason, purpose = purpose, principal = 0, rate = 0, total = 0, paid = 0,
             payments = 0, installment = 0, interval = 0, next_due = 0, overdue = 0, late = 0, missed = 0, stretch = 0,
             defaulted = 0, banker = '', banker_name = '', created_at = t, updated_at = t, expires_at = t + Config.applicationHours * 3600 }
         loan.id = MySQL.insert.await([[INSERT INTO blue_loans (identifier, borrower, lender, status, requested, requested_payments,
-            reason, created_at, updated_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)]],
-            { identifier, loan.borrower, loan.lender, loan.status, amount, payments, reason, t, t, loan.expires_at })
+            reason, purpose, created_at, updated_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)]],
+            { identifier, loan.borrower, loan.lender, loan.status, amount, payments, reason, purpose, t, t, loan.expires_at })
         if not loan.id then return { ok = false, error = 'Something went wrong' } end
         loans[loan.id] = loan
         applied[identifier] = now()
@@ -417,7 +459,8 @@ lib.callback.register('blue_loans:desk', function(src)
         local lender = lenders[account]
         mine[account] = true
         desk.lenders[#desk.lenders + 1] = { account = account, label = lender.label, balance = balance(account) or 0,
-            maxAmount = lender.max_amount, maxRate = lender.max_rate, maxPayments = lender.max_payments, minScore = lender.min_score }
+            maxAmount = lender.max_amount, maxRate = lender.max_rate, maxPayments = lender.max_payments, minScore = lender.min_score,
+            purposes = purposeList(lender) }
     end
     local credits = {}
     for _, loan in pairs(loans) do
@@ -496,17 +539,33 @@ end)
 
 -- Admin ---------------------------------------------------------------------------------------------------------
 
-lib.callback.register('blue_loans:admin:list', function(src)
+-- Everything /loansadmin shows: the lenders with what they have out, and the business accounts that could lend.
+lib.callback.register('blue_loans:admin', function(src)
     if not Custom.isAdmin(src) then return end
+    local stats = {}
+    for _, loan in pairs(loans) do
+        local s = stats[loan.lender] or { active = 0, defaulted = 0, waiting = 0, out = 0 }
+        stats[loan.lender] = s
+        if loan.status == 'active' or loan.status == 'defaulted' then
+            s[loan.status] = s[loan.status] + 1
+            s.out = s.out + Rules.remaining(loan)
+        else
+            s.waiting = s.waiting + 1
+        end
+    end
     local list = {}
-    for _, lender in pairs(lenders) do
-        local copy = {}
-        for k, v in pairs(lender) do copy[k] = v end
-        copy.balance = balance(lender.account)
-        list[#list + 1] = copy
+    for account, lender in pairs(lenders) do
+        local s = stats[account] or { active = 0, defaulted = 0, waiting = 0, out = 0 }
+        list[#list + 1] = { account = account, label = lender.label, maxAmount = lender.max_amount, maxRate = lender.max_rate,
+            maxPayments = lender.max_payments, minScore = lender.min_score, minGrade = lender.min_grade, enabled = lender.enabled,
+            purposes = offers(lender),
+            balance = balance(account), active = s.active, defaulted = s.defaulted, waiting = s.waiting, out = s.out }
     end
     table.sort(list, function(a, b) return a.label < b.label end)
-    return list
+    -- Every job, with its grades and its Renewed-Banking balance (nil: no account yet, made when it becomes a lender).
+    local jobs = Bridge.jobs()
+    for _, job in ipairs(jobs) do job.balance = balance(job.name) end
+    return { lenders = list, jobs = jobs, purposes = Config.purposes, currency = Config.currency, scoreMax = Config.score.max }
 end)
 
 lib.callback.register('blue_loans:admin:save', function(src, data)
@@ -514,8 +573,18 @@ lib.callback.register('blue_loans:admin:save', function(src, data)
     if type(data) ~= 'table' or type(data.account) ~= 'string' or not data.account:match('^[%w_%-]+$') or #data.account > 50 then
         return { ok = false, error = 'Account: the job name, letters, numbers and _' }
     end
-    if GetResourceState(RENEWED) ~= 'started' or not exports[RENEWED]:GetJobAccount(data.account) then
-        return { ok = false, error = 'Renewed-Banking has no account called ' .. data.account }
+    if GetResourceState(RENEWED) ~= 'started' then return { ok = false, error = 'Renewed-Banking is not running' } end
+    if not exports[RENEWED]:GetJobAccount(data.account) then
+        -- A job without a bank account yet gets one, named after the job.
+        local job
+        for _, entry in ipairs(Bridge.jobs()) do
+            if entry.name == data.account then job = entry break end
+        end
+        if not job then return { ok = false, error = 'There is no job or business account called ' .. data.account } end
+        local ok = pcall(function() return exports[RENEWED]:CreateJobAccount({ name = job.name, label = job.label }, 0) end)
+        if not ok or not exports[RENEWED]:GetJobAccount(data.account) then
+            return { ok = false, error = 'Renewed-Banking could not make an account for ' .. job.label }
+        end
     end
     local label = type(data.label) == 'string' and data.label:sub(1, 64) or ''
     local row = {
@@ -527,11 +596,19 @@ lib.callback.register('blue_loans:admin:save', function(src, data)
     if not row.max_amount or not row.max_rate or not row.max_payments or not row.min_score then
         return { ok = false, error = 'Check the numbers' }
     end
-    MySQL.prepare.await([[INSERT INTO blue_loans_lenders (account, label, max_amount, max_rate, max_payments, min_score, min_grade, enabled)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE label = VALUES(label), max_amount = VALUES(max_amount),
+    local picked = {}
+    for _, purpose in ipairs(Config.purposes) do
+        for _, id in ipairs(type(data.purposes) == 'table' and data.purposes or {}) do
+            if id == purpose.id then picked[#picked + 1] = id break end
+        end
+    end
+    if #picked == 0 then return { ok = false, error = 'Pick at least one kind of loan it gives' } end
+    row.purposes = table.concat(picked, ',')
+    MySQL.prepare.await([[INSERT INTO blue_loans_lenders (account, label, max_amount, max_rate, max_payments, min_score, min_grade, purposes, enabled)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE label = VALUES(label), max_amount = VALUES(max_amount),
         max_rate = VALUES(max_rate), max_payments = VALUES(max_payments), min_score = VALUES(min_score),
-        min_grade = VALUES(min_grade), enabled = VALUES(enabled)]],
-        { row.account, row.label, row.max_amount, row.max_rate, row.max_payments, row.min_score, row.min_grade, row.enabled and 1 or 0 })
+        min_grade = VALUES(min_grade), purposes = VALUES(purposes), enabled = VALUES(enabled)]],
+        { row.account, row.label, row.max_amount, row.max_rate, row.max_payments, row.min_score, row.min_grade, row.purposes, row.enabled and 1 or 0 })
     lenders[row.account] = row
     return { ok = true }
 end)
@@ -621,8 +698,8 @@ end)
 exports('GetCreditReport', report)
 
 ---Every loan of this person, open and closed, newest first. `status` filters: 'applied', 'offered', 'active',
----'defaulted', 'paid', 'declined', 'cancelled', 'expired'.
-exports('GetLoans', function(identifier, status)
+---'defaulted', 'paid', 'declined', 'cancelled', 'expired'. `purpose` filters: 'car', 'house'... (Config.purposes).
+exports('GetLoans', function(identifier, status, purpose)
     local list = {}
     for _, loan in pairs(loans) do
         if loan.identifier == identifier and (not status or loan.status == status) then list[#list + 1] = view(loan) end
@@ -633,6 +710,13 @@ exports('GetLoans', function(identifier, status)
             or MySQL.query.await(('SELECT * FROM blue_loans WHERE identifier = ? AND status IN (%s)'):format(CLOSED_LIST), { identifier })
         for _, row in ipairs(rows or {}) do list[#list + 1] = view(row) end
     end
+    if purpose then
+        local only = {}
+        for _, loan in ipairs(list) do
+            if loan.purpose == purpose then only[#only + 1] = loan end
+        end
+        list = only
+    end
     table.sort(list, function(a, b) return a.id > b.id end)
     return list
 end)
@@ -642,10 +726,11 @@ exports('GetLoan', function(id)
     return loan and view(loan) or nil
 end)
 
----Has an active or defaulted loan, optionally with one lender.
-exports('HasActiveLoan', function(identifier, lender)
+---Has an active or defaulted loan, optionally with one lender and/or for one purpose ('car', 'house'...).
+exports('HasActiveLoan', function(identifier, lender, purpose)
     for _, loan in pairs(loans) do
-        if loan.identifier == identifier and (loan.status == 'active' or loan.status == 'defaulted') and (not lender or loan.lender == lender) then
+        if loan.identifier == identifier and (loan.status == 'active' or loan.status == 'defaulted')
+            and (not lender or loan.lender == lender) and (not purpose or loan.purpose == purpose) then
             return true
         end
     end
@@ -669,12 +754,11 @@ exports('IsLoanPaid', function(id)
     return MySQL.scalar.await("SELECT 1 FROM blue_loans WHERE id = ? AND status = 'paid'", { id }) ~= nil
 end)
 
----Has ever paid off a loan, optionally with one lender.
-exports('HasPaidLoan', function(identifier, lender)
-    if lender then
-        return MySQL.scalar.await("SELECT 1 FROM blue_loans WHERE identifier = ? AND lender = ? AND status = 'paid' LIMIT 1", { identifier, lender }) ~= nil
-    end
-    return MySQL.scalar.await("SELECT 1 FROM blue_loans WHERE identifier = ? AND status = 'paid' LIMIT 1", { identifier }) ~= nil
+---Has ever paid off a loan, optionally with one lender and/or for one purpose.
+exports('HasPaidLoan', function(identifier, lender, purpose)
+    return MySQL.scalar.await([[SELECT 1 FROM blue_loans WHERE identifier = ? AND status = 'paid'
+        AND (? = '' OR lender = ?) AND (? = '' OR purpose = ?) LIMIT 1]],
+        { identifier, lender or '', lender or '', purpose or '', purpose or '' }) ~= nil
 end)
 
 ---Everything still owed on active and defaulted loans.
@@ -682,9 +766,9 @@ exports('GetDebt', function(identifier)
     return report(identifier).debt
 end)
 
----Could this person apply to this lender (for this amount)? Returns false and the reason when not.
-exports('CanBorrow', function(identifier, lender, amount)
-    return canBorrow(identifier, lender, amount)
+---Could this person apply to this lender (for this amount and purpose)? Returns false and the reason when not.
+exports('CanBorrow', function(identifier, lender, amount, purpose)
+    return canBorrow(identifier, lender, amount, purpose)
 end)
 
 exports('GetLenders', lenderList)
@@ -694,7 +778,8 @@ exports('GetDefaults', function(identifier)
     local list = {}
     for _, loan in pairs(loans) do
         if loan.identifier == identifier and loan.status == 'defaulted' then
-            list[#list + 1] = { id = loan.id, lender = lenders[loan.lender] and lenders[loan.lender].label or loan.lender, owed = Rules.remaining(loan) }
+            list[#list + 1] = { id = loan.id, lender = lenders[loan.lender] and lenders[loan.lender].label or loan.lender,
+                purpose = PURPOSE[loan.purpose] or loan.purpose, owed = Rules.remaining(loan) }
         end
     end
     return list

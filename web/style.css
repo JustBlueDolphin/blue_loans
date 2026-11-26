@@ -101,3 +101,21 @@ h3.heading { font-size: 2rem; margin-bottom: 2rem; display: flex; justify-conten
     background-color: var(--clr-primary); font-size: 1.4rem; box-shadow: var(--shadow); border-left: 4px solid var(--clr-green);
 }
 .notification.error { border-left-color: var(--clr-orange); }
+
+/* Admin form */
+.spacer { height: 1.5rem; }
+.purpose-group { margin-bottom: 1.2rem; }
+.group-label { display: block; font-size: 1.4rem; margin-bottom: 0.5rem; }
+.purposes { display: flex; flex-wrap: wrap; column-gap: 2.4rem; }
+.card .line span:last-child { text-align: right; }
+.purposes .toggle-row { margin: 0.4rem 0; }
+.card.form { max-width: 80rem; }
+.card.form .form-row { margin-bottom: 1.4rem; }
+.card.form > .line { margin-bottom: 1.4rem; font-size: 1.4rem; }
+.grid-2 { display: grid; grid-template-columns: 1fr 1fr; column-gap: 1.6rem; }
+.toggle-row { display: flex; align-items: center; gap: 1rem; font-size: 1.4rem; margin: 0.4rem 0 1.6rem; cursor: pointer; }
+.toggle { appearance: none; width: 4.2rem; height: 2.4rem; border-radius: 2.4rem; background: var(--clr-input); position: relative; cursor: pointer; transition: 0.2s; flex: none; }
+.toggle::after { content: ''; position: absolute; top: 0.3rem; left: 0.3rem; width: 1.8rem; height: 1.8rem; border-radius: 50%; background: var(--clr-muted); transition: 0.2s; }
+.toggle:checked { background: var(--clr-green); }
+.toggle:checked::after { left: 2.1rem; background: #fff; }
+.toggle:focus-visible { box-shadow: 0 0 0 2px var(--clr-green); }

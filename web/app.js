@@ -127,6 +127,7 @@ const number = (attrs) => h('input', { type: 'number', step: 1, ...attrs })
 function applyPopup() {
     const lenders = data.lenders
     const select = h('select', {}, lenders.map((l) => h('option', { value: l.account }, `${l.label} · up to ${money(l.maxAmount)}`)))
+    const purpose = h('select')
     const amount = number({ min: 1, placeholder: '5000' })
     const payments = number({ min: 1, placeholder: '10' })
     const reason = h('textarea', { rows: 3, maxlength: 200, placeholder: 'What is it for?' })
@@ -136,15 +137,18 @@ function applyPopup() {
         hint.textContent = l ? `Up to ${money(l.maxAmount)} over at most ${plural(l.maxPayments, 'payment')}` + (l.minScore ? ` · needs a score of ${l.minScore}` : '') : ''
         amount.max = l?.maxAmount ?? ''
         payments.max = l?.maxPayments ?? ''
+        const keep = purpose.value
+        purpose.replaceChildren(...(l?.purposes ?? []).map((p) => h('option', { value: p.id, selected: p.id === keep }, p.label)))
     }
     select.addEventListener('change', limits)
     limits()
     popup('Apply for a loan', [
         h('div', { class: 'form-row' }, h('label', {}, 'Lender', select), hint),
+        field('Loan for', purpose, 'Each lender only gives some kinds of loan'),
         field('Amount', amount),
         field('Number of payments', payments, 'The banker sets the interest and how often you pay'),
         field('Reason', reason),
-    ], [button('Apply', 'green', () => act('apply', { lender: select.value, amount: amount.value, payments: payments.value, reason: reason.value }, 'Application sent: a banker will make you an offer'))])
+    ], [button('Apply', 'green', () => act('apply', { lender: select.value, purpose: purpose.value, amount: amount.value, payments: payments.value, reason: reason.value }, 'Application sent: a banker will make you an offer'))])
 }
 
 function payPopup(loan, all) {
@@ -155,7 +159,7 @@ function payPopup(loan, all) {
 }
 
 function borrowerLoan(loan) {
-    const card = h('div', { class: 'card' }, h('h4', {}, h('span', {}, `${loan.lenderLabel} · #${loan.id}`), tag(loan)))
+    const card = h('div', { class: 'card' }, h('h4', {}, h('span', {}, `${loan.purposeLabel} loan · ${loan.lenderLabel} · #${loan.id}`), tag(loan)))
     if (loan.status === 'applied') {
         card.append(
             line('Asked for', money(loan.requested)),
@@ -260,6 +264,7 @@ function application(loan, lender) {
         line('History', `${c.onTime} on time · ${c.paidOff} paid off · ${c.missed} missed · ${c.defaults} defaults`),
         line('Owes on other loans', `${money(c.debt)} · ${plural(c.open, 'open loan')}`),
         line('Asks for', `${money(loan.requested)} over ${plural(loan.requestedPayments, 'payment')}`),
+        line('Loan for', loan.purposeLabel),
         loan.reason && h('p', { class: 'note' }, loan.reason),
     )
     if (loan.status === 'offered') {
@@ -281,6 +286,7 @@ function application(loan, lender) {
 function deskLoanCard(loan) {
     return h('div', { class: 'card' },
         h('h4', {}, h('span', {}, `${loan.borrower} · #${loan.id}`), tag(loan)),
+        line('Loan for', loan.purposeLabel),
         line('Left to pay', `${money(loan.remaining)} of ${money(loan.total)}`),
         bar(loan.paid, loan.total, loan.overdue > 0),
         loan.overdue > 0 && line('Overdue', money(loan.overdue), loan.status === 'defaulted' ? 'red-text' : 'orange-text'),
@@ -301,6 +307,7 @@ function renderDesk() {
             line('Balance', money(l.balance), 'green-text'),
             line('Largest loan', money(l.maxAmount)),
             line('Interest up to', `${l.maxRate}%`),
+            line('Gives', l.purposes.map((p) => p.label).join(', ')),
             l.minScore > 0 && line('Lowest score', l.minScore),
         )))
     const apps = data.applications.filter((l) => l.lender === deskLender)
@@ -315,10 +322,161 @@ function renderDesk() {
     )
 }
 
+// Admin (/loansadmin) ---------------------------------------------------------------------------------------------
+
+let adminPick = null // lender account shown, or 'new'
+let removing = false // second tap on Remove
+
+function toggle(label, checked) {
+    const input = h('input', { type: 'checkbox', class: 'toggle', checked })
+    return { input, row: h('label', { class: 'toggle-row' }, input, h('span', {}, label)) }
+}
+
+function lenderForm(lender) {
+    const isNew = !lender
+    const free = data.jobs.filter((j) => !data.lenders.some((l) => l.account === j.name))
+    if (isNew && free.length === 0) {
+        return h('div', { class: 'card' }, h('h4', {}, 'New lender'),
+            h('p', { class: 'note' }, 'Every job is already a lender. Make a new job first.'))
+    }
+    // Jobs with money first: those are the ones that can lend straight away.
+    const jobOption = (j) => h('option', { value: j.name }, `${j.label} · ${j.name} · ${j.balance == null ? 'no account yet' : money(j.balance)}`)
+    const funded = free.filter((j) => j.balance != null).sort((a, b) => b.balance - a.balance)
+    const unfunded = free.filter((j) => j.balance == null)
+    const account = isNew ? h('select', {},
+        funded.length > 0 && h('optgroup', { label: 'Has a bank account' }, funded.map(jobOption)),
+        unfunded.length > 0 && h('optgroup', { label: 'Account made when added' }, unfunded.map(jobOption))) : null
+    const jobOf = () => data.jobs.find((j) => j.name === (isNew ? account.value : lender.account))
+    const label = h('input', { type: 'text', maxlength: 64, value: lender?.label ?? jobOf()?.label ?? '' })
+    const maxAmount = number({ min: 1, value: lender?.maxAmount ?? 50000 })
+    const maxRate = number({ min: 0, max: 1000, value: lender?.maxRate ?? 25 })
+    const maxPayments = number({ min: 1, max: 1000, value: lender?.maxPayments ?? 30 })
+    const minScore = number({ min: 0, max: data.scoreMax, value: lender?.minScore ?? 0 })
+    // The job's own grades by name. A job the framework does not know (an account only) falls back to a number.
+    const gradeChoices = (job, pick) => [
+        h('option', { value: '' }, 'Boss grades only'),
+        ...(job?.grades ?? []).map((g) => h('option', { value: g.level, selected: g.level === pick }, `${g.name} (grade ${g.level}) and up${g.boss ? ' · boss' : ''}`)),
+    ]
+    const minGrade = jobOf()
+        ? h('select', {}, gradeChoices(jobOf(), lender?.minGrade))
+        : number({ min: 0, max: 100, placeholder: 'Boss grades only', value: lender && lender.minGrade >= 0 ? lender.minGrade : null })
+    const purposes = data.purposes.map((p) => ({ ...p, ...toggle(p.label, lender ? lender.purposes.includes(p.id) : true) }))
+    const picked = () => purposes.filter((p) => p.input.checked)
+    const enabled = toggle('Taking applications', lender ? lender.enabled : true)
+    const summary = h('p', { class: 'preview' })
+    const error = h('p', { class: 'error' })
+    const save = button(isNew ? 'Add lender' : 'Save', 'green', submit)
+
+    if (account) account.addEventListener('change', () => {
+        const job = jobOf()
+        label.value = job?.label ?? label.value
+        if (minGrade.tagName === 'SELECT') minGrade.replaceChildren(...gradeChoices(job))
+        update()
+    })
+
+    const whole = (input) => (input.value === '' ? null : Number(input.value))
+    function problem() {
+        const amount = whole(maxAmount), rate = whole(maxRate), payments = whole(maxPayments), score = whole(minScore), grade = whole(minGrade)
+        if (!label.value.trim()) return 'Give it a name players see'
+        if (picked().length === 0) return 'Pick at least one kind of loan it gives'
+        if (!Number.isInteger(amount) || amount < 1) return 'Largest loan must be at least 1'
+        if (!Number.isInteger(rate) || rate < 0 || rate > 1000) return 'Highest interest must be 0 to 1000%'
+        if (!Number.isInteger(payments) || payments < 1 || payments > 1000) return 'Most payments must be 1 to 1000'
+        if (score != null && (!Number.isInteger(score) || score < 0 || score > data.scoreMax)) return `Lowest credit score must be 0 to ${data.scoreMax}`
+        if (grade != null && (!Number.isInteger(grade) || grade < 0 || grade > 100)) return 'Lowest grade must be 0 to 100, or empty'
+        return null
+    }
+    function update() {
+        const why = problem()
+        error.textContent = why ?? ''
+        save.disabled = !!why || busy
+        const score = whole(minScore)
+        const grade = whole(minGrade)
+        const gradeName = jobOf()?.grades.find((g) => g.level === grade)?.name
+        summary.textContent = why ? '' :
+            `${enabled.input.checked ? 'Players can borrow' : 'Closed to new applications. When open, players can borrow'} ` +
+            `for ${picked().map((p) => p.label.toLowerCase()).join(', ')} up to ${money(whole(maxAmount))} ` +
+            `over at most ${plural(whole(maxPayments), 'payment')}, at up to ${whole(maxRate)}% interest` +
+            (score ? `, with a credit score of ${score} or more` : '') + '. ' +
+            `The desk is run by ${grade == null ? 'boss grades' : `${gradeName ?? `grade ${grade}`} and up`}.`
+    }
+    async function submit() {
+        const accountId = isNew ? account.value : lender.account
+        const done = await act('adminSave', {
+            account: accountId, label: label.value.trim(), max_amount: whole(maxAmount), max_rate: whole(maxRate),
+            max_payments: whole(maxPayments), min_score: whole(minScore) ?? 0, min_grade: whole(minGrade), purposes: picked().map((p) => p.id), enabled: enabled.input.checked,
+        }, isNew ? 'Lender added' : 'Lender saved')
+        if (done) {
+            adminPick = accountId
+            render()
+        }
+    }
+    for (const input of [label, maxAmount, maxRate, maxPayments, minScore, minGrade]) input.addEventListener('input', update)
+    minGrade.addEventListener('change', update)
+    for (const input of [enabled.input, ...purposes.map((p) => p.input)]) input.addEventListener('change', update)
+    update()
+
+    const open = lender ? lender.active + lender.defaulted : 0
+    const remove = !isNew && button(removing ? 'Tap again to remove' : 'Remove lender', 'orange', async () => {
+        if (!removing) {
+            removing = true
+            return render()
+        }
+        removing = false
+        if (await act('adminRemove', lender.account, 'Lender removed')) {
+            adminPick = null
+            render()
+        }
+    }, open > 0)
+
+    return h('div', { class: 'card form' },
+        h('h4', {}, h('span', {}, isNew ? 'New lender' : lender.label),
+            lender && h('span', { class: `tag ${lender.enabled ? 'green' : 'grey'}` }, lender.enabled ? 'Open' : 'Closed')),
+        isNew ? field('Job', account, 'Loans are paid out of its Renewed-Banking account, and payments go back into it') : line('Job account', lender.account),
+        field('Name players see', label),
+        h('div', { class: 'grid-2' },
+            field('Largest loan', maxAmount),
+            field('Highest interest %', maxRate, 'Flat, on the whole loan'),
+            field('Most payments', maxPayments),
+            field('Lowest credit score', minScore, '0 lends to anyone'),
+            field('Who runs the loan desk', minGrade, 'Boss grades always can'),
+        ),
+        h('div', { class: 'purpose-group' }, h('span', { class: 'group-label' }, 'Kinds of loan it gives'),
+            h('div', { class: 'purposes' }, purposes.map((p) => p.row))),
+        enabled.row,
+        summary,
+        error,
+        h('div', { class: 'btns-row' }, save, remove),
+        open > 0 && h('p', { class: 'note' }, `It has ${plural(open, 'open loan')}: close it to new applications instead of removing it.`),
+    )
+}
+
+function renderAdmin() {
+    $('title').textContent = 'Lenders'
+    if (adminPick !== 'new' && !data.lenders.some((l) => l.account === adminPick)) adminPick = data.lenders[0]?.account ?? 'new'
+    const add = button('Add a lender', 'green', () => ((adminPick = 'new'), (removing = false), render()))
+    add.classList.add('wide')
+    $('aside').replaceChildren(
+        add,
+        h('div', { class: 'spacer' }),
+        ...data.lenders.map((l) =>
+            h('div', { class: 'card clickable' + (l.account === adminPick ? ' selected' : ''), onclick: () => ((adminPick = l.account), (removing = false), render()) },
+                h('h4', {}, h('span', {}, l.label), h('span', { class: `tag ${l.enabled ? 'green' : 'grey'}` }, l.enabled ? 'Open' : 'Closed')),
+                line('Balance', l.balance == null ? 'No account' : money(l.balance), l.balance == null ? 'red-text' : 'green-text'),
+                line('Gives', l.purposes.map((id) => data.purposes.find((p) => p.id === id)?.label ?? id).join(', ')),
+                line('Lent out', money(l.out)),
+                line('Open loans', l.defaulted ? `${l.active + l.defaulted} · ${l.defaulted} defaulted` : l.active, l.defaulted ? 'red-text' : null),
+                l.waiting > 0 && line('Applications and offers', l.waiting),
+            )),
+    )
+    $('content').replaceChildren(lenderForm(data.lenders.find((l) => l.account === adminPick)))
+}
+
 // Open / close ---------------------------------------------------------------------------------------------------
 
 function render() {
     if (view === 'desk') renderDesk()
+    else if (view === 'admin') renderAdmin()
     else renderBorrower()
 }
 
@@ -333,7 +491,8 @@ async function refresh() {
 function close() {
     $('main').hidden = true
     closePopup()
-    view = data = null
+    view = data = adminPick = null
+    removing = false
     post('close')
 }
 
@@ -354,28 +513,43 @@ window.addEventListener('keydown', (event) => {
 
 $('close').addEventListener('click', close)
 
-// Browser preview (not in game): open ?desk for the loan desk. Actions only show their toast.
+// Browser preview (not in game): ?desk for the loan desk, ?admin for /loansadmin. Actions only show their toast.
 function mock(name, body) {
-    if (name === 'call') return ['borrower', 'desk'].includes(body.name) ? null : { ok: true, message: 'Done (preview)' }
+    if (name === 'call') return ['borrower', 'desk', 'admin'].includes(body.name) ? null : { ok: true, message: 'Done (preview)' }
     return true
 }
 
 if (!inGame) {
     const now = Math.floor(Date.now() / 1000)
     const credit = { score: 645, band: 'Fair', onTime: 12, paidOff: 1, missed: 2, defaults: 0, debt: 8400, open: 1 }
-    const loan = (o) => ({ lenderLabel: 'Maze Bank', lender: 'bank', borrower: 'Maria Lopez', requested: 10000, requestedPayments: 10,
+    const purposes = [{ id: 'personal', label: 'Personal' }, { id: 'car', label: 'Car' }, { id: 'house', label: 'House' }, { id: 'business', label: 'Business' }]
+    const loan = (o) => ({ lenderLabel: 'Maze Bank', lender: 'bank', borrower: 'Maria Lopez', purpose: 'business', purposeLabel: 'Business', requested: 10000, requestedPayments: 10,
         reason: 'Down payment on a food truck', principal: 10000, rate: 12, total: 11200, paid: 2800, remaining: 8400, payments: 10,
         installment: 1120, interval: 24, nextDue: now + 7200, overdue: 0, missed: 0, banker: 'Sam Carter', expiresAt: now + 86400, ...o })
     const desk = location.search.includes('desk')
-    window.postMessage({ action: 'open', view: desk ? 'desk' : 'borrower', data: desk ? {
+    if (location.search.includes('admin')) window.postMessage({ action: 'open', view: 'admin', data: {
+        currency: '$', scoreMax: 850, purposes,
+        lenders: [
+            { account: 'bank', label: 'Maze Bank', maxAmount: 50000, maxRate: 25, maxPayments: 30, minScore: 0, minGrade: -1, enabled: true, purposes: ['personal', 'car', 'house', 'business'], balance: 482000, active: 7, defaulted: 1, waiting: 2, out: 61400 },
+            { account: 'state', label: 'State of San Andreas', maxAmount: 100000, maxRate: 8, maxPayments: 60, minScore: 600, minGrade: 2, enabled: false, purposes: ['house', 'business'], balance: 1200000, active: 0, defaulted: 0, waiting: 0, out: 0 },
+        ],
+        jobs: [
+            { name: 'bank', label: 'Maze Bank', balance: 482000, grades: [{ level: 0, name: 'Teller' }, { level: 1, name: 'Banker' }, { level: 2, name: 'Loan Officer' }, { level: 3, name: 'Manager', boss: true }] },
+            { name: 'state', label: 'State of San Andreas', balance: 1200000, grades: [{ level: 0, name: 'Clerk' }, { level: 1, name: 'Treasurer' }, { level: 2, name: 'Governor', boss: true }] },
+            { name: 'mechanic', label: 'Los Santos Customs', balance: 215400, grades: [{ level: 0, name: 'Recruit' }, { level: 4, name: 'Boss', boss: true }] },
+            { name: 'realestate', label: 'Dynasty 8', balance: null, grades: [{ level: 0, name: 'Agent' }, { level: 3, name: 'Broker', boss: true }] },
+        ],
+    } }, '*')
+    else window.postMessage({ action: 'open', view: desk ? 'desk' : 'borrower', data: desk ? {
         currency: '$', interval: { min: 1, max: 168, default: 24 },
-        lenders: [{ account: 'bank', label: 'Maze Bank', balance: 482000, maxAmount: 50000, maxRate: 25, maxPayments: 30, minScore: 0 },
-            { account: 'state', label: 'State of San Andreas', balance: 1200000, maxAmount: 100000, maxRate: 8, maxPayments: 60, minScore: 600 }],
+        lenders: [{ account: 'bank', label: 'Maze Bank', balance: 482000, maxAmount: 50000, maxRate: 25, maxPayments: 30, minScore: 0, purposes },
+            { account: 'state', label: 'State of San Andreas', balance: 1200000, maxAmount: 100000, maxRate: 8, maxPayments: 60, minScore: 600, purposes: purposes.slice(2) }],
         applications: [loan({ id: 14, status: 'applied', credit }), loan({ id: 15, status: 'offered', borrower: 'Sam Carter', credit: { ...credit, score: 702, band: 'Good' } })],
         loans: [loan({ id: 9, status: 'defaulted', overdue: 6300, remaining: 6300, missed: 3 }), loan({ id: 11, status: 'active', overdue: 1120, missed: 1 }), loan({ id: 12, status: 'active' })],
     } : {
         currency: '$', bank: 23450, credit,
-        lenders: [{ account: 'bank', label: 'Maze Bank', maxAmount: 50000, maxPayments: 30, maxRate: 25, minScore: 0 }],
+        lenders: [{ account: 'bank', label: 'Maze Bank', maxAmount: 50000, maxPayments: 30, maxRate: 25, minScore: 0, purposes },
+            { account: 'pdm', label: 'Premium Deluxe Motorsport', maxAmount: 80000, maxPayments: 20, maxRate: 15, minScore: 0, purposes: [purposes[1]] }],
         loans: [loan({ id: 15, status: 'offered' }), loan({ id: 12, status: 'active', overdue: 1120, missed: 1 }), loan({ id: 16, status: 'applied', lenderLabel: 'State of San Andreas' }),
             loan({ id: 3, status: 'paid', paid: 5600 })],
     } }, '*')

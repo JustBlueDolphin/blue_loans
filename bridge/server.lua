@@ -92,6 +92,32 @@ function Bridge.job(src)
     return { name = job.name, grade = tonumber(job.grade.level) or 0, boss = job.isboss == true or job.bankAuth == true }
 end
 
+---Every job: { name, label, grades = { { level, name, boss } } }, grades lowest first.
+function Bridge.jobs()
+    local source
+    if framework == 'qbx' then source = exports.qbx_core:GetJobs()
+    elseif framework == 'qb' then source = QBCore.Shared.Jobs
+    else source = ESX.GetJobs() end
+    local list = {}
+    for name, job in pairs(source or {}) do
+        local grades = {}
+        for level, grade in pairs(job.grades or {}) do
+            level = tonumber(framework == 'esx' and grade.grade or level)
+            if level then
+                grades[#grades + 1] = {
+                    level = level,
+                    name = grade.label or grade.name or tostring(level),
+                    boss = grade.isboss == true or grade.bankAuth == true or grade.name == 'boss',
+                }
+            end
+        end
+        table.sort(grades, function(a, b) return a.level < b.level end)
+        list[#list + 1] = { name = name, label = job.label or name, grades = grades }
+    end
+    table.sort(list, function(a, b) return a.label:lower() < b.label:lower() end)
+    return list
+end
+
 ---Every online server id.
 function Bridge.players()
     return GetPlayers()

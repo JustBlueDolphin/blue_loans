@@ -27,6 +27,14 @@ Config = {
     maxOpenLoans = 2,         -- active or defaulted loans one person may have
     blockIfDefaulted = true,  -- nobody with a defaulted loan may apply anywhere
 
+    -- What a loan can be for. Each lender picks which of these it gives in /loansadmin (a car dealer: Car only).
+    purposes = {
+        { id = 'personal', label = 'Personal' },
+        { id = 'car', label = 'Car' },
+        { id = 'house', label = 'House' },
+        { id = 'business', label = 'Business' },
+    },
+
     interval = { min = 1, max = 168, default = 24 }, -- hours between payments, real time
     maxReasonLength = 200,
 
