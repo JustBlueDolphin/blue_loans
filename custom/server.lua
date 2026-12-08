@@ -7,8 +7,9 @@ Custom = {}
 ---@param src number
 ---@param lender string Renewed-Banking account id, the job name
 ---@param default boolean
+---@param desk boolean true when the player opens the desk or acts on it: check where they are here. False for notices and the teller's Loan desk option.
 ---@return boolean
-function Custom.canManage(src, lender, default)
+function Custom.canManage(src, lender, default, desk)
     return default
 end
 

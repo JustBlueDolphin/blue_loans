@@ -216,19 +216,20 @@ end
 
 -- Who may do what -----------------------------------------------------------------------------------------------
 
-local function canManage(src, account)
+---@param desk boolean? true when the player opens the desk or acts on it, so Custom.canManage can check where they are
+local function canManage(src, account, desk)
     local lender = lenders[account]
     if not lender then return false end
     local job = Bridge.job(src)
     local default = job ~= nil and job.name == account and (job.boss or (lender.min_grade >= 0 and job.grade >= lender.min_grade))
-    local ok, allowed = pcall(Custom.canManage, src, account, default == true)
+    local ok, allowed = pcall(Custom.canManage, src, account, default == true, desk == true)
     return ok and allowed == true
 end
 
-local function managed(src)
+local function managed(src, desk)
     local list = {}
     for account, lender in pairs(lenders) do
-        if lender.enabled and canManage(src, account) then list[#list + 1] = account end
+        if lender.enabled and canManage(src, account, desk) then list[#list + 1] = account end
     end
     return list
 end
@@ -450,7 +451,7 @@ end)
 -- Loan desk -----------------------------------------------------------------------------------------------------
 
 lib.callback.register('blue_loans:desk', function(src)
-    local accounts = managed(src)
+    local accounts = managed(src, true)
     if #accounts == 0 then return end
     local desk = { lenders = {}, applications = {}, loans = {}, currency = Config.currency, now = now(),
         interval = Config.interval, me = Bridge.identifier(src) }
@@ -490,7 +491,7 @@ end)
 
 local function deskLoan(src, id, statuses)
     local loan = loans[tonumber(id) or -1]
-    if not loan or not statuses[loan.status] or not canManage(src, loan.lender) then return end
+    if not loan or not statuses[loan.status] or not canManage(src, loan.lender, true) then return end
     return loan
 end
 
@@ -539,6 +540,15 @@ end)
 
 -- Admin ---------------------------------------------------------------------------------------------------------
 
+---A lender's settings as /loansadmin and GetLender show them, or nil.
+local function lenderRow(account)
+    local lender = lenders[account]
+    if not lender then return end
+    return { account = account, label = lender.label, maxAmount = lender.max_amount, maxRate = lender.max_rate,
+        maxPayments = lender.max_payments, minScore = lender.min_score, minGrade = lender.min_grade,
+        purposes = offers(lender), enabled = lender.enabled }
+end
+
 -- Everything /loansadmin shows: the lenders with what they have out, and the business accounts that could lend.
 lib.callback.register('blue_loans:admin', function(src)
     if not Custom.isAdmin(src) then return end
@@ -554,12 +564,11 @@ lib.callback.register('blue_loans:admin', function(src)
         end
     end
     local list = {}
-    for account, lender in pairs(lenders) do
+    for account in pairs(lenders) do
         local s = stats[account] or { active = 0, defaulted = 0, waiting = 0, out = 0 }
-        list[#list + 1] = { account = account, label = lender.label, maxAmount = lender.max_amount, maxRate = lender.max_rate,
-            maxPayments = lender.max_payments, minScore = lender.min_score, minGrade = lender.min_grade, enabled = lender.enabled,
-            purposes = offers(lender),
-            balance = balance(account), active = s.active, defaulted = s.defaulted, waiting = s.waiting, out = s.out }
+        local row = lenderRow(account)
+        row.balance, row.active, row.defaulted, row.waiting, row.out = balance(account), s.active, s.defaulted, s.waiting, s.out
+        list[#list + 1] = row
     end
     table.sort(list, function(a, b) return a.label < b.label end)
     -- Every job, with its grades and its Renewed-Banking balance (nil: no account yet, made when it becomes a lender).
@@ -568,8 +577,8 @@ lib.callback.register('blue_loans:admin', function(src)
     return { lenders = list, jobs = jobs, purposes = Config.purposes, currency = Config.currency, scoreMax = Config.score.max }
 end)
 
-lib.callback.register('blue_loans:admin:save', function(src, data)
-    if not Custom.isAdmin(src) then return { ok = false, error = 'Admins only' } end
+---Checks and saves a lender, `data` as /loansadmin sends it. Makes the job's bank account when it has none.
+local function saveLender(data)
     if type(data) ~= 'table' or type(data.account) ~= 'string' or not data.account:match('^[%w_%-]+$') or #data.account > 50 then
         return { ok = false, error = 'Account: the job name, letters, numbers and _' }
     end
@@ -611,11 +620,10 @@ lib.callback.register('blue_loans:admin:save', function(src, data)
         { row.account, row.label, row.max_amount, row.max_rate, row.max_payments, row.min_score, row.min_grade, row.purposes, row.enabled and 1 or 0 })
     lenders[row.account] = row
     return { ok = true }
-end)
+end
 
 -- Removing a lender keeps its loans running: payments still go to its account.
-lib.callback.register('blue_loans:admin:remove', function(src, account)
-    if not Custom.isAdmin(src) then return { ok = false, error = 'Admins only' } end
+local function removeLender(account)
     if not lenders[account] then return { ok = false, error = 'No such lender' } end
     for _, loan in pairs(loans) do
         if loan.lender == account and (loan.status == 'active' or loan.status == 'defaulted') then
@@ -625,6 +633,16 @@ lib.callback.register('blue_loans:admin:remove', function(src, account)
     MySQL.prepare.await('DELETE FROM blue_loans_lenders WHERE account = ?', { account })
     lenders[account] = nil
     return { ok = true }
+end
+
+lib.callback.register('blue_loans:admin:save', function(src, data)
+    if not Custom.isAdmin(src) then return { ok = false, error = 'Admins only' } end
+    return saveLender(data)
+end)
+
+lib.callback.register('blue_loans:admin:remove', function(src, account)
+    if not Custom.isAdmin(src) then return { ok = false, error = 'Admins only' } end
+    return removeLender(account)
 end)
 
 -- Schedule ------------------------------------------------------------------------------------------------------
@@ -773,6 +791,33 @@ end)
 
 exports('GetLenders', lenderList)
 
+---The kinds of loan in config.lua: { { id, label } }.
+exports('GetPurposes', function() return Config.purposes end)
+
+---{ account, label, maxAmount, maxRate, maxPayments, minScore, minGrade, purposes = { ids }, enabled }, or nil.
+exports('GetLender', lenderRow)
+
+---Changes a lender, or makes one, with `values` in GetLender's fields over its current settings or the defaults.
+---A job without a bank account gets one. Returns { ok = true } or { ok = false, error = 'sentence' }.
+exports('SetLender', function(account, values)
+    if type(values) ~= 'table' then return { ok = false, error = 'Values: a table of lender settings' } end
+    local row = lenderRow(account)
+    if not row then
+        local all = {}
+        for i, purpose in ipairs(Config.purposes) do all[i] = purpose.id end
+        row = { label = '', maxAmount = 50000, maxRate = 25, maxPayments = 30, minScore = 0, minGrade = -1, purposes = all, enabled = true }
+    end
+    for key in pairs(row) do
+        if key ~= 'account' and values[key] ~= nil then row[key] = values[key] end
+    end
+    return saveLender({ account = account, label = row.label, max_amount = row.maxAmount, max_rate = row.maxRate,
+        max_payments = row.maxPayments, min_score = row.minScore, min_grade = row.minGrade, purposes = row.purposes,
+        enabled = row.enabled })
+end)
+
+---Removes a lender. Refuses while it has active or defaulted loans. Returns { ok = true } or { ok = false, error }.
+exports('RemoveLender', removeLender)
+
 ---Defaulted loans of a person with lender and amount owed, for police or court screens.
 exports('GetDefaults', function(identifier)
     local list = {}
@@ -784,3 +829,7 @@ exports('GetDefaults', function(identifier)
     end
     return list
 end)
+
+if Config.versionCheck ~= false and lib and lib.versionCheck then
+    lib.versionCheck('JustBlueDolphin/blue_loans')
+end

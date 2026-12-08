@@ -106,6 +106,12 @@ loans:GetDefaults(identifier)             -- { { id, lender, purpose, owed } }, 
 -- A dealership: only sell on finance to someone without a car loan running.
 if loans:HasActiveLoan(citizenid, nil, 'car') then return end
 loans:GetLenders()
+
+-- Lenders, by Renewed-Banking job account. Changes answer { ok = true } or { ok = false, error = 'sentence' }.
+loans:GetPurposes()                      -- { { id, label } }, the kinds of loan in config.lua
+loans:GetLender(account)                  -- { account, label, maxAmount, maxRate, maxPayments, minScore, minGrade, purposes = { ids }, enabled }, or nil
+loans:SetLender(account, values)          -- values in GetLender's fields, over its settings or the defaults; makes the job's account if it has none
+loans:RemoveLender(account)               -- refuses while it has active or defaulted loans
 ```
 
 Client: `exports.blue_loans:OpenLoans()` and `exports.blue_loans:OpenDesk()` open the screens from your own
@@ -126,6 +132,8 @@ end)
 
 `custom/server.lua` is the one file meant for editing: who may run a loan desk, who is an admin, how players are
 notified, and a hook called on every loan change (for Discord logs or a business log).
+`Custom.canManage` gets a 4th argument, `desk`: true when the player opens the desk or acts on it, so you can check
+where they are there without stopping new-application notices to bankers who are away.
 
 ## Tests
 

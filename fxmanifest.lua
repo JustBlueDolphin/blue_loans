@@ -5,7 +5,7 @@ lua54 'yes'
 name 'blue_loans'
 author 'JustBlueDolphin'
 description 'Player-run loans and credit scores for Renewed-Banking: lenders lend from their business account'
-version '0.1.0'
+version '0.2.0'
 
 shared_scripts {
     '@ox_lib/init.lua',

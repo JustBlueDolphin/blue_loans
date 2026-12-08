@@ -39,4 +39,5 @@ Config = {
     maxReasonLength = 200,
 
     tickSeconds = 60, -- how often payments are collected and misses counted
+    versionCheck = true, -- check GitHub Releases on server startup via ox_lib
 }
