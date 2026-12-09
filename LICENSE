@@ -1,21 +1,39 @@
-MIT License
+Blue-Box Source-Available No-Resale License
 
 Copyright (c) 2026 JustBlueDolphin
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+of this software, its 3D/particle assets, artwork, and associated documentation
+files (the "Software"), to use, copy, modify, adapt, and share copies or
+modifications of the Software for FREE, subject to the following conditions:
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+1. Server Use Permitted:
+   You may install, run, and modify the Software on any FiveM server, including
+   community roleplay servers that accept donations or server supporter perks,
+   provided the Software itself is not sold as a standalone or bundled product.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+2. Modification & Free Redistribution Permitted:
+   You may fork, edit, customize, and redistribute the Software or modified
+   versions of it, provided that:
+   (a) All distributions remain completely free of charge and open/unencrypted
+       (not locked behind Cfx.re Asset Escrow or any other DRM/obfuscation);
+   (b) This copyright notice, license text, and attribution to JustBlueDolphin
+       are retained in all copies or substantial portions of the Software; and
+   (c) Modified versions clearly state that they have been modified from the
+       original work.
+
+3. No Resale / No Commercial Distribution:
+   You may NOT sell, resell, rent, lease, sublicense for a fee, or otherwise
+   monetize copies or modified/derivative versions of the Software — including,
+   without limitation, selling it on Tebex, Patreon, Ko-fi, Discord shops,
+   Keymaster/Cfx.re Asset Escrow, or bundling it into paid server packs or
+   paid scripts — without prior written permission from the copyright holder.
+
+4. No Warranty:
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+   SOFTWARE.

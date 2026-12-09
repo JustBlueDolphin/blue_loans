@@ -147,4 +147,4 @@ Run from this folder.
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+Source-Available No-Resale License — free to use on any FiveM server, modify, and share for free with attribution; **no reselling, paywalling, or paid re-distribution** (including Tebex / Cfx.re Asset Escrow). See [LICENSE](LICENSE).
