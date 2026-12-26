@@ -131,3 +131,8 @@ function Bridge.onLoaded(cb)
         AddEventHandler('QBCore:Server:PlayerLoaded', function(p) cb(p.PlayerData.source) end)
     end
 end
+
+---Fires `cb(identifier)` after a character is deleted. Only Qbox tells other resources (qbx_core 1.24.1 and newer).
+function Bridge.onDeleted(cb)
+    if framework == 'qbx' then AddEventHandler('qbx_core:server:characterDeleted', cb) end
+end

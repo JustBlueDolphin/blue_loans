@@ -8,8 +8,8 @@ business account**. Payments, interest and late fees go back into it. Works on Q
 JustBlueDolphin's request. Renewed-Banking, ox_lib, ox_target and oxmysql belong to their authors. Blue Loans
 contains none of their code: it only calls Renewed-Banking's exports, and its screens are new and styled to match it.
 
-**0.1.0 alpha:** the loan maths has automated tests. The in-game flow (targets, screens, money moving) still
-needs testing on a live server before a stable release.
+**Alpha:** the loan maths and the money side of the server have automated tests. The in-game flow (targets, screens)
+still needs testing on a live server before a stable release.
 
 ## Requirements
 
@@ -139,8 +139,9 @@ where they are there without stopping new-application notices to bankers who are
 
 ```sh
 lua tests/rules_test.lua
+lua tests/server_test.lua
 # or, with Python: pip install lupa
-python -c "import lupa.lua54 as l; l.LuaRuntime().execute(open('tests/rules_test.lua').read())"
+python -c "import lupa.lua54 as l; [l.LuaRuntime().execute(open(f'tests/{t}_test.lua').read()) for t in ('rules', 'server')]"
 ```
 
 Run from this folder.

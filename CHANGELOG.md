@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.2.1 (2026-12-26)
+
+Repairs to the money side: no new settings. One database index is added on start (MariaDB only, skipped on MySQL).
+
+- **Payouts**
+  - A payout the database refuses is undone on both sides, with a line for it on the lender's statement.
+  - The undo never takes money from another character who joined on the same server id, and a payout that was already spent stays a loan that is owed.
+  - A database that gives no answer no longer locks the player out of loans until a restart: after 10 seconds it counts as failed.
+- **Payments**
+  - When the lender's account cannot take a payment, the borrower gets the money back and nothing is marked as paid.
+  - A payment is saved before notices and hooks run, so an error in `Custom.notify` or `Custom.onLoan` can no longer leave it unsaved. The same goes for missed payments and defaults.
+- **Saving**: one save per loan at a time with the newest state last, and a failed save is tried again every 5 seconds.
+- Deleting a character closes their open loans, so the lender can be removed (Qbox, `qbx_core` 1.24.1 and newer).
+- New tests: `tests/server_test.lua` runs the money side on a fake server.
+
 ## 0.2.0 (2026-12-08)
 
 - `/loansadmin` is now a full screen in the bank's style instead of ox_lib dialogs: lender list with balance,

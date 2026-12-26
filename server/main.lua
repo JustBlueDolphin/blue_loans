@@ -82,6 +82,8 @@ local function addColumn(tableName, column, definition)
 end
 addColumn('blue_loans_lenders', 'purposes', "VARCHAR(255) NOT NULL DEFAULT ''")
 addColumn('blue_loans', 'purpose', "VARCHAR(32) NOT NULL DEFAULT 'personal'")
+-- Credit reports count a person's events by kind. IF NOT EXISTS is MariaDB: on MySQL it fails and is skipped.
+pcall(MySQL.query.await, 'CREATE INDEX IF NOT EXISTS idx_ident_kind ON blue_loans_events (identifier, kind)')
 
 local PURPOSE = {} ---@type table<string, string> id -> label
 for _, purpose in ipairs(Config.purposes) do PURPOSE[purpose.id] = purpose.label end
@@ -126,17 +128,58 @@ local SAVE_QUERY <const> = ('UPDATE blue_loans SET %s, updated_at = ? WHERE id =
     return set
 end)(), ', '))
 
----Writes the loan. With `wait`, returns whether the database took it.
-local function save(loan, wait)
+---One try to write the loan as it is now. False when the database refuses or does not answer within 10 seconds:
+---oxmysql never answers when it gets no connection.
+local function write(loan)
     local values = {}
     -- Never a nil: a hole in the list would shift every value after it.
     for i, field in ipairs(SAVED) do values[i] = loan[field] or '' end
     values[#values + 1] = now()
     values[#values + 1] = loan.id
-    if not OPEN[loan.status] then loans[loan.id] = nil end
-    if not wait then return MySQL.prepare(SAVE_QUERY, values) end
-    local ok, affected = pcall(MySQL.prepare.await, SAVE_QUERY, values)
-    return ok and affected ~= nil
+    local p, answered = promise.new(), false
+    local function answer(ok, affected)
+        if answered then return end
+        answered = true
+        p:resolve(ok == true and affected ~= nil)
+    end
+    Citizen.CreateThreadNow(function() answer(pcall(MySQL.prepare.await, SAVE_QUERY, values)) end)
+    SetTimeout(10000, answer)
+    return Citizen.Await(p)
+end
+
+local saving, changed = {}, {}
+
+---Writes the loan. One save per loan at a time and the newest last: oxmysql does not keep the order of statements
+---sent together, so an older state could be stored last. A save that failed is sent again every 5 seconds.
+---With `wait` it is one try, and the answer says whether the database took it.
+local function save(loan, wait)
+    local id = loan.id
+    if not OPEN[loan.status] then loans[id] = nil end
+    while saving[id] do
+        if not wait then
+            changed[id] = true -- the one on its way writes once more when it is done
+            return
+        end
+        Wait(50)
+    end
+    saving[id] = true
+    local function run()
+        local ok = write(loan)
+        while not wait and (not ok or changed[id]) do
+            if not ok then Wait(5000) end
+            changed[id] = nil
+            ok = write(loan)
+        end
+        saving[id] = nil
+        return ok
+    end
+    if not wait then return CreateThread(run) end
+    local ok = run()
+    if changed[id] then
+        changed[id] = nil
+        save(loan)
+    end
+    return ok
 end
 
 local function record(loan, kind, amount)
@@ -150,9 +193,15 @@ local function fire(what, loan, amount, src)
     if not ok then print(('^1[blue_loans] Custom.onLoan failed: %s^0'):format(err)) end
 end
 
+-- A notice that fails must never stop the money code around it from saving.
+local function notify(src, title, text, kind)
+    local ok, err = pcall(Custom.notify, src, title, text, kind)
+    if not ok then print(('^1[blue_loans] Custom.notify failed: %s^0'):format(err)) end
+end
+
 local function notifyBorrower(loan, text, kind)
     local src = Bridge.source(loan.identifier)
-    if src then Custom.notify(src, 'Loans', text, kind) end
+    if src then notify(src, 'Loans', text, kind) end
 end
 
 -- Lender accounts (Renewed-Banking) -----------------------------------------------------------------------------
@@ -348,7 +397,7 @@ lib.callback.register('blue_loans:apply', function(src, data)
         for _, id in ipairs(Bridge.players()) do
             local banker = tonumber(id)
             if banker ~= src and canManage(banker, loan.lender) then
-                Custom.notify(banker, lender.label, ('New loan application: %s for %s'):format(loan.borrower, money(amount)))
+                notify(banker, lender.label, ('New loan application: %s for %s'):format(loan.borrower, money(amount)))
             end
         end
         return { ok = true }
@@ -393,40 +442,63 @@ lib.callback.register('blue_loans:accept', function(src, data)
             exports[RENEWED]:addAccountMoney(loan.lender, loan.principal)
             return { ok = false, error = 'Your bank account could not take the money' }
         end
+        -- The line belongs to the money: written before any wait, so both leave the bank in the same save.
+        statement(loan.lender, loan.principal, ('Loan #%d to %s'):format(loan.id, loan.borrower), lender.label, loan.borrower, 'withdraw')
         local t = now()
         loan.status = 'active'
         loan.next_due = t + loan.interval
         loan.expires_at = 0
+        local unsaved = false
         if not save(loan, true) then
             -- Not saved: undo, or after a restart the offer would be back and could be paid out twice.
-            Bridge.removeBank(src, loan.principal, 'Loan payout undone')
-            exports[RENEWED]:addAccountMoney(loan.lender, loan.principal)
-            loan.status, loan.next_due, loan.expires_at = 'offered', 0, t + 60
-            return { ok = false, error = 'The bank could not record the loan: try again' }
+            -- Only from the same character: the save can take longer than a logout.
+            if Bridge.identifier(src) == identifier and Bridge.removeBank(src, loan.principal, 'Loan payout undone') then
+                if exports[RENEWED]:addAccountMoney(loan.lender, loan.principal) then
+                    statement(loan.lender, loan.principal, ('Loan #%d not recorded, payout undone'):format(loan.id), loan.borrower, lender.label, 'deposit')
+                else
+                    print(('^1[blue_loans] loan #%d: the payout of $%d was taken back from %s, but the account %s did not take it^0'):format(loan.id, loan.principal, loan.identifier, loan.lender))
+                end
+                loan.status, loan.next_due, loan.expires_at = 'offered', 0, t + 60
+                save(loan) -- a save without an answer can still arrive: this one is stored after it
+                return { ok = false, error = 'The bank could not record the loan: try again' }
+            end
+            -- The borrower already moved the money: the loan stays active so it is still owed, and is saved again.
+            print(('^1[blue_loans] loan #%d paid out to %s but not saved, and the payout could not be taken back: kept active^0'):format(loan.id, loan.identifier))
+            save(loan)
+            unsaved = true
         end
         record(loan, 'start', loan.principal)
-        statement(loan.lender, loan.principal, ('Loan #%d to %s'):format(loan.id, loan.borrower), lender.label, loan.borrower, 'withdraw')
         fire('started', loan, loan.principal, src)
+        if unsaved then return { ok = false, error = 'The loan was paid out but the bank could not record it: tell staff' } end
         return { ok = true, message = ('%s is in your bank. First payment of %s due in %d hours'):format(money(loan.principal), money(loan.installment), math.floor(loan.interval / 3600)) }
     end)
 end)
 
----Takes `amount` from the borrower (online, `src`) and pays the lender. Returns the amount taken, 0 if it could not.
+---Takes `amount` from the borrower (online, `src`), pays the lender and saves the loan. Returns the amount taken, 0
+---if it could not.
 local function collect(loan, src, amount, why)
     amount = math.min(math.floor(amount), math.floor(Bridge.bank(src)), Rules.remaining(loan))
     if amount < 1 or not balance(loan.lender) then return 0 end
     local lender = lenders[loan.lender]
     local label = lender and lender.label or loan.lender
     if not Bridge.removeBank(src, amount, ('%s to %s (loan #%d)'):format(why, label, loan.id)) then return 0 end
-    exports[RENEWED]:addAccountMoney(loan.lender, amount)
+    if not exports[RENEWED]:addAccountMoney(loan.lender, amount) then
+        -- The lender's account is gone or full: nothing is paid off, the money goes back.
+        Bridge.addBank(src, amount, ('Loan #%d: payment returned'):format(loan.id))
+        return 0
+    end
     statement(loan.lender, amount, ('Loan #%d %s'):format(loan.id, why:lower()), loan.borrower, label, 'deposit')
     record(loan, 'payment', amount)
+    local done = {}
     for _, e in ipairs(Rules.pay(loan, amount)) do
         if e.kind ~= 'late' then record(loan, e.kind, e.amount) end
-        if e.kind == 'paid_off' or e.kind == 'cleared' then
-            Custom.notify(src, 'Loans', ('Loan #%d with %s is paid off'):format(loan.id, label), 'success')
-            fire(e.kind, loan, loan.paid, src)
-        end
+        if e.kind == 'paid_off' or e.kind == 'cleared' then done[#done + 1] = e.kind end
+    end
+    -- Saved before anything else runs, so the payment is on record whatever a notice or hook does.
+    save(loan)
+    for _, kind in ipairs(done) do
+        notify(src, 'Loans', ('Loan #%d with %s is paid off'):format(loan.id, label), 'success')
+        fire(kind, loan, loan.paid, src)
     end
     fire('payment', loan, amount, src)
     return amount
@@ -443,7 +515,6 @@ lib.callback.register('blue_loans:pay', function(src, data)
         if Bridge.bank(src) < amount then return { ok = false, error = 'You do not have that much in your bank' } end
         local taken = collect(loan, src, amount, 'Payment')
         if taken < 1 then return { ok = false, error = 'The payment did not go through' } end
-        save(loan)
         return { ok = true, message = loan.status == 'paid' and 'Loan paid off' or ('Paid %s'):format(money(taken)) }
     end)
 end)
@@ -660,8 +731,11 @@ local function tick(dt)
             if not balance(loan.lender) then goto continue end
             local src = Bridge.source(loan.identifier)
             local before = loan.overdue .. ':' .. loan.next_due .. ':' .. loan.late
-            for _, e in ipairs(Rules.tick(loan, t, dt, src ~= nil, scoreCfg)) do
-                record(loan, e.kind, e.amount)
+            local events = Rules.tick(loan, t, dt, src ~= nil, scoreCfg)
+            for _, e in ipairs(events) do record(loan, e.kind, e.amount) end
+            if before ~= loan.overdue .. ':' .. loan.next_due .. ':' .. loan.late or not OPEN[loan.status] then save(loan) end
+            -- Notices and hooks only after the save, so a failing one never leaves a change unsaved.
+            for _, e in ipairs(events) do
                 if e.kind == 'missed' then
                     notifyBorrower(loan, ('Missed loan payment: a %s late fee was added'):format(money(e.amount)), 'error')
                     fire('missed', loan, e.amount)
@@ -671,13 +745,13 @@ local function tick(dt)
                 end
             end
             -- Due money is taken whenever the borrower is online and has it, including money that has just arrived.
+            -- collect saves the loan itself.
             if src and loan.overdue > 0 then
                 local taken = collect(loan, src, loan.overdue, 'Payment')
                 if taken > 0 and loan.status ~= 'paid' then
-                    Custom.notify(src, 'Loans', ('%s loan payment taken from your bank'):format(money(taken)), 'inform')
+                    notify(src, 'Loans', ('%s loan payment taken from your bank'):format(money(taken)), 'inform')
                 end
             end
-            if before ~= loan.overdue .. ':' .. loan.next_due .. ':' .. loan.late or not OPEN[loan.status] then save(loan) end
         end
         ::continue::
     end
@@ -697,6 +771,16 @@ end)
 
 Bridge.onLoaded(function(src)
     SetTimeout(2000, function() if GetPlayerName(src) then refreshDesk(src) end end)
+end)
+
+-- Nobody is left to pay. Without this the lender could never be removed.
+Bridge.onDeleted(function(identifier)
+    for _, loan in pairs(loans) do
+        if loan.identifier == identifier then
+            loan.status = 'cancelled'
+            save(loan)
+        end
+    end
 end)
 
 AddEventHandler('playerDropped', function()
